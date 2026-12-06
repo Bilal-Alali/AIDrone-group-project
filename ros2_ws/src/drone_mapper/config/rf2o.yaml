@@ -1,0 +1,12 @@
+# RF2O Laser-Odometrie: publiziert odom -> base_footprint aus aufeinanderfolgenden Scans.
+rf2o_laser_odometry:
+  ros__parameters:
+    laser_scan_topic: /scan       # vom Launch ueberschrieben, falls der Scan-Filter aktiv ist
+    odom_topic: /odom_rf2o
+    publish_tf: true
+    base_frame_id: base_footprint
+    odom_frame_id: odom
+    init_pose_from_topic: ""
+    # 20 Hz bei 10 Hz LiDAR: RF2O arbeitet timergesteuert. Bei freq == Scanrate
+    # verpasst der Timer durch Phasenversatz einzelne Scans, mit doppelter Rate nicht.
+    freq: 20.0

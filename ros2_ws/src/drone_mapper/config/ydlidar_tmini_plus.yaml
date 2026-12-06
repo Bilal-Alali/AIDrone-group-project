@@ -1,0 +1,33 @@
+# YDLIDAR T-mini Plus direkt am Laptop (USB-Adapter -> /dev/ttyUSB0).
+# Basis: die Werte aus dem funktionierenden Handheld-Test (ydlidar.yaml, 11/2026).
+# Geaendert gegenueber dem Test: port (Launch-Argument), range_min/range_max.
+ydlidar_ros2_driver_node:
+  ros__parameters:
+    port: /dev/ttyUSB0          # wird vom Launch-Argument "port" ueberschrieben
+    frame_id: laser_frame
+    # Winkelbereiche (Grad, Paare "von,bis", Sensor-Frame -180..180), die verworfen werden.
+    # Fuer Halterung/Hand/Stuhllehne, z. B. "160,180,-180,-160" fuer den Bereich hinter dem Sensor.
+    # Leer = alles verwenden. Wird vom Launch-Argument "ignore_array" ueberschrieben.
+    ignore_array: ""
+    baudrate: 230400
+    lidar_type: 1               # TOF
+    device_type: 0              # serial
+    isSingleChannel: false
+    intensity: false
+    intensity_bit: 0
+    sample_rate: 9
+    abnormal_check_count: 4
+    fixed_resolution: true
+    reversion: false
+    inverted: false
+    auto_reconnect: true
+    support_motor_dtr: false
+    angle_max: 180.0
+    angle_min: -180.0
+    # Messbereich laut Datenblatt T-mini Plus: 0.05 .. 12 m.
+    # Vorher range_max 64 m: Werte jenseits von 12 m sind beim T-mini Plus nur Rauschen/Fehlmessungen.
+    range_max: 12.0
+    range_min: 0.05
+    frequency: 10.0
+    invalid_range_is_inf: false
+    debug: false
