@@ -1,0 +1,16 @@
+# Scan-Vorverarbeitung /scan -> /scan_filtered (Standard an, aus mit scan_filter:=false).
+# Messwerte und Begruendung: docs/software/mapping.md
+scan_filter:
+  ros__parameters:
+    input_topic: /scan
+    output_topic: /scan_filtered
+    min_range: 0.15             # Hand, Halterung, Stuhllehne direkt am Sensor
+    max_range: 12.0             # Datenblatt T-mini Plus
+    # Paare [von, bis] in Grad im laser_frame (-180..180). [0.0, 0.0] = kein Sektor.
+    # Beispiel Halterung hinten: [160.0, 180.0, -180.0, -160.0]
+    ignore_sectors_deg: [0.0, 0.0]
+    # Einzelpunkt-Test: 0 = aus. Gemessen schlechter (entfernt streifende Wandpunkte), siehe Doku.
+    window: 0                   # Nachbarn je Seite; zum Testen 2
+    jump_abs: 0.05              # m
+    jump_rel: 0.03              # Anteil der Entfernung (Strahlabstand waechst mit r)
+    min_neighbors: 1

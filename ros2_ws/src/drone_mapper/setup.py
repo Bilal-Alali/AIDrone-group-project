@@ -24,6 +24,7 @@ setup(
     entry_points={
         'console_scripts': [
             'mapper_node = drone_mapper.mapper_node:main',
+            'scan_filter = drone_mapper.scan_filter:main',
         ],
     },
 )

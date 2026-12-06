@@ -40,6 +40,7 @@ def _setup(context):
 
     use_sim_time = _truthy(arg('use_sim_time'))
     use_lidar = _truthy(arg('use_lidar'))
+    use_filter = _truthy(arg('scan_filter'))
 
     profile = arg('profile')
     if profile not in PROFILES:
@@ -48,7 +49,7 @@ def _setup(context):
     if not os.path.isfile(slam_params):
         raise RuntimeError(f'slam_params_file nicht gefunden: {slam_params}')
 
-    scan_topic = '/scan'
+    scan_topic = '/scan_filtered' if use_filter else '/scan'
     sim = {'use_sim_time': use_sim_time}
     actions = [LogInfo(msg=f'[mapping] slam config: {slam_params} | scan: {scan_topic} | '
                            f'lidar: {use_lidar} | sim_time: {use_sim_time}')]
@@ -76,9 +77,18 @@ def _setup(context):
         parameters=[sim],
     ))
 
+    if use_filter:
+        actions.append(Node(
+            package=PKG,
+            executable='scan_filter',
+            name='scan_filter',
+            output='screen',
+            parameters=[arg('scan_filter_params'), sim],
+        ))
+
     # RF2O liest die Laser-Montage genau einmal beim ersten Scan aus TF. Ist die statische TF
     # dann noch nicht im Buffer, rechnet RF2O mit einer ungueltigen Transformation weiter.
-    # Deshalb erst starten, wenn die static TF sicher laeuft.
+    # Deshalb erst starten, wenn static TF (und ggf. Filter) sicher laufen.
     rf2o = Node(
         package='rf2o_laser_odometry',
         executable='rf2o_laser_odometry_node',
@@ -126,6 +136,11 @@ def generate_launch_description():
                               description='Treiber-Config des LiDAR'),
         DeclareLaunchArgument('ignore_array', default_value='',
                               description='Verworfene Winkelbereiche in Grad, z. B. "160,180,-180,-160"'),
+        DeclareLaunchArgument('scan_filter', default_value='true',
+                              description='Scan-Filter /scan -> /scan_filtered (config/scan_filter.yaml). '
+                                          'Roh-/scan bleibt fuer Rosbags erhalten.'),
+        DeclareLaunchArgument('scan_filter_params',
+                              default_value=os.path.join(share, 'config', 'scan_filter.yaml')),
         DeclareLaunchArgument('use_lidar', default_value='true',
                               description='false fuer Rosbag-Replay'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
