@@ -1,0 +1,173 @@
+# 2D-Kartierung mit LiDAR (Handheld / Drohne)
+
+YDLIDAR T-mini Plus am Laptop, RF2O-Laser-Odometrie und slam_toolbox (online_async) unter ROS 2 Jazzy.
+Kein Flugcontroller, kein Pi.
+
+```
+/scan --(scan_filter)--> /scan_filtered --> RF2O ---------> TF odom -> base_footprint
+                                       \--> slam_toolbox --> TF map -> odom, /map
+static TF: base_footprint -> laser_frame (Montage des LiDAR)
+```
+
+Frames: `map`, `odom`, `base_footprint`, `laser_frame`. Nicht gleichzeitig `fc_odom_bridge` oder
+`mapper_node` starten: beide publizieren konkurrierende TFs.
+
+## Einmalig einrichten
+
+```bash
+# USB-Port ohne sudo: Benutzer in die Gruppe dialout, danach ab- und wieder anmelden
+sudo usermod -aG dialout $USER
+groups | grep dialout
+
+# Workspace: ydlidar_ros2_driver und rf2o_laser_odometry liegen in ~/drone_ws (Underlay).
+# drone_mapper aus dem Repo als Overlay bauen (ueberschreibt die Kopie in ~/drone_ws):
+source /opt/ros/jazzy/setup.bash
+source ~/drone_ws/install/setup.bash
+cd <repo>/ros2_ws
+colcon build --symlink-install --allow-overriding drone_mapper
+source install/setup.bash
+```
+
+Reihenfolge beim Sourcen in jedem Terminal: Jazzy, dann `~/drone_ws`, dann `<repo>/ros2_ws`.
+
+## Startablauf (live)
+
+```bash
+ls -l /dev/ttyUSB0                                  # LiDAR da? Gruppe dialout?
+ros2 launch drone_mapper mapping.launch.py          # Profil handheld, Filter an, RViz
+#   port:=/dev/ttyUSB1   profile:=slow_indoor|drone   rviz:=false
+#   slam_params_file:=/pfad/eigene.yaml   ignore_array:="160,180,-180,-160"
+#   laser_yaw:=3.1416 (LiDAR verdreht montiert)     scan_filter:=false (Vergleich)
+```
+
+Der Launch startet LiDAR-Treiber, static TF und Scan-Filter sofort, RF2O nach 2 s und slam_toolbox
+nach 3 s (Begruendung unter "Bekannte Probleme"). In RViz sollten nach etwa 5 s Scan (rot), TF-Achsen
+und die Karte erscheinen. 10 s stillhalten, dann langsam losgehen.
+
+Separates Terminal, waehrend der Launch laeuft:
+
+```bash
+tools/bag/record_bag.sh raum1_0109 -m "Raum 1, Stuhl, LiDAR vorn"    # Rohdaten mitschneiden
+tools/map/save_map.sh maps/raum1_0109                                # Karte speichern
+python3 tools/map/map_to_png.py maps/raum1_0109.yaml                 # PNG fuer Doku
+python3 tools/map/measure_map.py maps/raum1_0109.yaml --csv eval/raum1.csv --ask-tape
+```
+
+`save_map.sh` legt `.pgm/.yaml` (map_saver_cli), `.posegraph/.data` (slam_toolbox, zum
+Weiterkartieren) und `_slam_params.yaml` (verwendete Parameter) ab.
+
+## Rosbag-Workflow
+
+Aufnehmen mit `record_bag.sh` (roher `/scan`, `/tf`, `/tf_static`). Neu berechnen:
+
+```bash
+tools/bag/replay_bag.sh bags/raum1_0109 -p handheld          # -> maps/replay/raum1_0109_handheld.*
+tools/bag/replay_bag.sh bags/raum1_0109 -p drone
+tools/bag/replay_bag.sh bags/raum1_0109 -c meine.yaml -n     # eigene Config, ohne Filter
+python3 tools/map/map_stats.py maps/replay/raum1_0109_*.yaml # Vergleichstabelle
+```
+
+Beim Replay wird nur `/scan` abgespielt, RF2O und slam_toolbox rechnen mit Simulationszeit neu.
+Die aufgezeichnete `/tf` wuerde mit den neu berechneten Transformationen kollidieren.
+Abspielrate 1.0 lassen: RF2O laeuft mit fester Wanduhr-Rate und verpasst bei schnellerem Abspielen Scans.
+
+Testdaten ohne Hardware: `python3 tools/bag/make_synthetic_bag.py bags/sim` erzeugt einen L-foermigen
+Raum (8 x 6 m) mit bekannter Geometrie. `map_stats.py --truth bags/sim_truth.json` misst dann die
+Abweichung der Karte zu den echten Waenden.
+
+## Parameter und Begruendung
+
+Gemessen auf synthetischen Bags (Handheld 0.3 m/s, 2 Runden, Rauschen 1.5 cm, 1 % Ausreisser,
+2 % Aussetzer, Mischpixel, Halterung 0.10 m hinter dem Sensor; Drohne 0.8 m/s, 12 Grad Gierpendeln,
+Rauschen 2.5 cm, 3 Runden). Kennzahlen nach ICP-Ausrichtung auf die echte Geometrie. Wiederholte
+Laeufe derselben Config wichen um etwa 1 mm in der mittleren Abweichung voneinander ab.
+
+| Variante (Handheld-Bag) | Abw. mittel | Abw. p95 | fehlbelegt | Wanddicke |
+|---|---|---|---|---|
+| alte Config (travel 0.02, min_range 0, kein Filter) | 7.3 cm | 17.4 cm | 9.3 % | 3.6 |
+| travel 0.2, ohne Filter | 5.4 cm | 9.6 cm | 2.2 % | 1.9 |
+| travel 0.2 + Filter min_range 0.15 | 3.5 cm | 7.6 cm | 0 % | 2.0 |
+| travel 0.2 + Filter, ohne Loop Closure | 5.6 cm | 13.9 cm | 3.8 % | 2.1 |
+| travel 0.2 + Filter inkl. Einzelpunkt-Test | 4.5-5.8 cm | 11-16 cm | 0.4-6.7 % | 2.8-3.0 |
+| **handheld (final): travel 0.3 + Filter** | **2.6 cm** | **5.5 cm** | **0 %** | **1.8** |
+| slow_indoor (final) | 3.6 cm | 8.0 cm | 0 % | 2.1 |
+
+| Variante (Drohnen-Bag) | Abw. mittel | Abw. p95 | fehlbelegt |
+|---|---|---|---|
+| alte Config | 13.7 cm | 39.4 cm | 31.6 % |
+| **drone (final)** | **3.8 cm** | **8.7 cm** | **0 %** |
+
+Aenderungen gegenueber der alten `slam_handheld.yaml`:
+
+- **resolution 0.05 m** (unveraendert): passt zu ca. 2 cm Messrauschen und 0.9 Grad Strahlabstand
+  (400 Punkte pro Umdrehung). Feiner bringt nur Rauschen, groeber verliert Tueren und Kanten.
+- **minimum_travel_distance / heading 0.02 -> 0.3 m / 0.3 rad**: Bei 0.02 wird fast jeder Scan ein
+  Knoten im Pose-Graph. Jeder Knoten traegt seinen eigenen kleinen Posenfehler in die Karte ein, das
+  ergibt dicke, ausgefranste Waende. 0.1 und 0.15 waren messbar schlechter, 0.4 nur noch minimal besser.
+  `slow_indoor` nimmt 0.2 fuer mehr Ueberlappung in engen Raeumen.
+- **min_laser_range 0.0 -> 0.15 m**: Der Treiber liefert ungueltige Messungen als 0.0. Mit
+  Minimum 0.0 werden sie als Punkte im Sensorursprung verwendet. Ausserdem fallen Hand, Halterung
+  und Stuhl heraus.
+- **max_laser_range 12 m**: Messbereich des T-mini Plus. Im Profil `drone` 10 m, weil ferne Strahlen
+  bei Neigung Boden oder Decke treffen (im 2D-Test nicht messbar).
+- **Loop Closure an** (Standardwerte): ohne Loop Closure 5.6 statt 3.5 cm.
+- **Scan Matching** (correlation_search_space_dimension): 0.5 m beibehalten. 0.3 war im Handheld-Test
+  minimal besser (3.1 statt 3.5 cm) und wird in `slow_indoor` genutzt. Im Drohnen-Test waren 0.3, 0.5
+  und 0.8 gleich gut, `drone` nimmt 0.8 als Reserve fuer Vibration.
+- **throttle_scans 1**: Jeder Scan wird angenommen, ausgeduennt wird ueber minimum_travel.
+- **map_update_interval 5 -> 2 s**: nur fuer schnellere Rueckmeldung in RViz.
+- **RF2O freq 10 -> 20 Hz**: RF2O ist timergesteuert und haelt nur den letzten Scan. Bei Timer-Rate
+  gleich Scanrate gehen durch Phasenversatz Scans verloren.
+
+### Scan-Filter (`config/scan_filter.yaml`)
+
+| Stufe | Ergebnis | Status |
+|---|---|---|
+| min_range 0.15 m | RF2O ohne Filter: Gierfehler -50 Grad, max. 3.5 m Positionsfehler; mit Filter: -0.9 Grad, 0.36 m. Karte 5.4 -> 3.5 cm | **an** |
+| Winkelsektoren | nur fuer eine konkrete Halterung sinnvoll, sonst ohne Wirkung | Parameter vorhanden, leer |
+| Einzelpunkt-Test | entfernt rund 10 % der Punkte, darunter streifende Wandpunkte; Karte schlechter und weniger reproduzierbar | **aus** (window: 0) |
+
+Warum der Bereichsfilter so viel bringt: Punkte der Halterung bewegen sich mit dem Sensor mit. RF2O
+haelt sie fuer statische Umgebung und unterschaetzt dadurch die eigene Bewegung. Der Filter laeuft als
+eigener Node statt ueber `range_min` im Treiber. So bleibt `/scan` im Bag roh, und der Filter laesst sich
+beim Replay aendern.
+
+**Grenzen der Messung**: Die Testraeume sind synthetisch und eben, ohne Neigung, Glas oder Menschen.
+Die Reihenfolge der Varianten ist belastbar, die absoluten Werte gelten nur fuer den Testraum.
+Endgueltig entscheiden Bags aus der Halle (Replay mit `-n` gegen den Standard vergleichen).
+
+## Bekannte Probleme
+
+- **QoS Best Effort / Reliable**: Der Treiber publiziert `/scan` mit SensorDataQoS (Best Effort).
+  Ein Reliable-Abonnent bekommt nichts, ohne Fehlermeldung. In RViz die LaserScan-Anzeige auf Best Effort
+  stellen (in `rviz/mapping.rviz` bereits so). `/map` ist Transient Local: mit "Volatile" erscheint die
+  Karte in RViz erst beim naechsten Update. Pruefen mit `ros2 topic info -v /scan`.
+- **Doppelwaende bei Neigung**: Kippt der LiDAR (Hand, Drohne beim Beschleunigen), schneidet die
+  Scanebene die Wand in anderer Hoehe bzw. trifft weit entfernt Boden oder Decke. Gegenmittel:
+  waagerecht halten, langsam beschleunigen, Profil `drone` mit `max_laser_range` 10 m. Eine echte
+  Korrektur braeuchte Roll/Pitch aus einer IMU (spaeter vom FC).
+- **Drift**: RF2O integriert Fehler auf. Lange Gaenge ohne Struktur und schnelles Drehen sind am
+  schlimmsten. slam_toolbox korrigiert mit Loop Closure, deshalb Runden schliessen und an den Start
+  zurueckkehren. Sichtbar als versetzte Wand beim Wiedereintritt in einen Raum.
+- **dialout**: `Error, cannot bind to the specified [serial port:/dev/ttyUSB0]` heisst meistens fehlende
+  Rechte (Gruppe dialout, neu anmelden) oder falscher Port (`ls /dev/ttyUSB*`, `dmesg | tail`).
+- **RF2O-Start**: RF2O liest die Laser-TF genau einmal beim ersten Scan. Fehlt sie, rechnet es mit einer
+  ungueltigen Transformation weiter (Odometrie unbrauchbar, kein Fehler danach). Deshalb startet RF2O
+  2 s verzoegert. Falls die Odometrie sofort wegdreht: Launch neu starten.
+- RF2O meldet vor dem ersten Scan fortlaufend `Waiting for laser_scans....`. Das ist normal.
+- `measure_map.py` ohne GUI: negative Koordinaten als `--points=-1.2,0.4,...` angeben.
+
+## Hinweise fuer saubere Aufnahmen
+
+1. LiDAR waagerecht und fest montieren (Stuhl oder Stativ besser als Hand), Kabel nicht im Sichtfeld.
+2. Halterung im Scan? Mit `ros2 topic echo --once /scan` oder in RViz pruefen und bei Bedarf
+   `ignore_array` (Treiber) oder `ignore_sectors_deg` (Filter) setzen.
+3. 10 s stillstehen vor dem Start, damit die erste Pose sauber ist.
+4. Langsam gehen (Handheld ca. 0.3 m/s), langsam drehen, keine ruckartigen Schwenks.
+5. Abstand zu Waenden mindestens 0.5 m, Glas und Spiegel meiden (Fehlmessungen).
+6. Runden schliessen, am Ende zum Startpunkt zurueck (Loop Closure).
+7. Keine Personen im Raum bewegen lassen, die werden als Wand eingetragen.
+8. Immer zusaetzlich einen Bag aufnehmen (`record_bag.sh -m "..."`), dann laesst sich jeder Lauf
+   spaeter mit besseren Parametern neu rechnen.
+9. Fuer die Evaluation: markante Strecken (Raumbreite, Tuer zu Tuer) mit dem Massband messen und mit
+   `measure_map.py --csv` vergleichen. Unsicherheit der Messung in der Karte: +-1 Zelle (5 cm).
