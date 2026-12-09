@@ -30,6 +30,56 @@ source install/setup.bash
 
 Reihenfolge beim Sourcen in jedem Terminal: Jazzy, dann `~/drone_ws`, dann `<repo>/ros2_ws`.
 
+## Startcheck: ein Befehl
+
+`tools/check_mapping.sh` startet den Launch selbst, prueft alle Teile und gibt eine Ergebnistabelle aus.
+Die ROS-Umgebung (Jazzy, `~/drone_ws`, `ros2_ws/install`) sourct es bei Bedarf selbst.
+
+```bash
+tools/check_mapping.sh              # pruefen, danach alles beenden
+tools/check_mapping.sh --keep       # pruefen und weiterlaufen lassen, direkt in RViz kartieren
+```
+
+| Option | Bedeutung |
+|---|---|
+| `--port DEV` | serieller Port (Standard `/dev/ttyUSB0`) |
+| `--profile NAME` | `handheld` (Standard), `slow_indoor`, `drone` |
+| `--config DATEI` | eigene slam_toolbox-Config statt Profil |
+| `--no-filter` | ohne Scan-Filter (`scan_filter:=false`) |
+| `--seconds N` | maximale Wartezeit auf den Start (Standard 30 s) |
+| `--no-rviz` | RViz nicht starten |
+| `--keep` | Launch nach dem Check weiterlaufen lassen; PID und Befehl zum Beenden werden ausgegeben |
+| `--bag PFAD` | Test ohne LiDAR: `/scan` aus einem Bag (z. B. von `make_synthetic_bag.py`) |
+| `-- ARGS` | weitere Launch-Argumente, z. B. `-- laser_yaw:=3.1416` |
+
+Ablauf:
+
+1. **Vorab-Checks**, bei Problemen Abbruch mit Loesung (Exit 3): Overlay gebaut, Port vorhanden,
+   Gruppe dialout aktiv, Port nicht von einem anderen Programm belegt, keine alten Mapping-Prozesse,
+   keine fremden Nodes in derselben `ROS_DOMAIN_ID`.
+2. **Launch** in eigener Prozessgruppe, Log unter `logs/check_<Datum>_<Zeit>.log`.
+3. **Messung** ueber 6 s, sobald slam_toolbox aktiv ist und RF2O den ersten Scan hat (spaetestens
+   nach `--seconds`). Stirbt der Treiber vorher, geht es sofort weiter.
+   - Treiber: Node laeuft, `/scan` 10 Hz (+-15 %), gueltige Messungen pro Scan (Fehler unter 50,
+     Warnung unter 150 von 430), kein Bind-/Permission-Fehler, kein Absturz
+   - scan_filter: `/scan_filtered` kommt, Verwurfsrate berechnet und laut Log (Warnung ueber 50 %)
+   - RF2O: `/odom_rf2o` kommt (Warnung unter 6 Hz), Pose nicht eingefroren, keine Spruenge ueber 2 m/s
+   - slam_toolbox: Lifecycle `active`, `/map` vorhanden und aktualisiert, Groesse, Anteil belegt/frei
+   - TF: `map -> odom -> base_footprint -> laser_frame` vollstaendig, dynamische TFs juenger als 0.5 s
+4. **Log-Auswertung**: ERROR, WARN, dropped, Message Filter, extrapolation, Failed, cannot, Abstuerze.
+   Gleiche Meldungen werden zusammengefasst (Anzahl, erste Zeile). Bekannt harmlose Meldungen werden
+   nur grau als "ignoriert" gelistet: RF2O `Waiting for laser_scans`, RF2O doppelter Node-Name,
+   bis zu 30 Checksum-Fehler beim Hochlaufen des Treibers, einzelne RViz-Extrapolationen und
+   einzelne `Message Filter dropping` beim Start.
+5. **Ergebnistabelle** (Treiber, scan_filter, RF2O, slam_toolbox, TF, Logs) mit OK / WARNUNG / FEHLER
+   und Grund, danach `BEREIT zum Kartieren`, `BEREIT mit Warnungen` oder `NICHT BEREIT` mit Fix.
+
+Exit-Code: 0 alles OK, 2 nur Warnungen, 1 Fehler, 3 Vorab-Check gescheitert, 130 Abbruch.
+Bei Ctrl+C, geschlossenem Terminal oder Fehlern werden alle gestarteten Prozesse beendet (INT, dann
+TERM, dann KILL fuer die ganze Prozessgruppe). Nur mit `--keep` und abgeschlossenem Check bleibt der
+Launch stehen; beenden mit dem ausgegebenen `kill -INT -- -<PID>`.
+Die Live-Messung und Log-Auswertung macht `tools/check_mapping_probe.py` (wird vom Skript aufgerufen).
+
 ## Startablauf (live)
 
 ```bash
@@ -154,7 +204,12 @@ Endgueltig entscheiden Bags aus der Halle (Replay mit `-n` gegen den Standard ve
 - **RF2O-Start**: RF2O liest die Laser-TF genau einmal beim ersten Scan. Fehlt sie, rechnet es mit einer
   ungueltigen Transformation weiter (Odometrie unbrauchbar, kein Fehler danach). Deshalb startet RF2O
   2 s verzoegert. Falls die Odometrie sofort wegdreht: Launch neu starten.
-- RF2O meldet vor dem ersten Scan fortlaufend `Waiting for laser_scans....`. Das ist normal.
+- RF2O meldet fortlaufend `Waiting for laser_scans....`, vor dem ersten Scan und danach bei jedem
+  zweiten Timer-Durchlauf (freq 20 Hz bei 10 Hz Scanrate). Das ist normal.
+- **Treiber-Absturz beim Start** (sporadisch, 1 von 5 Starts am 09.12.2026): waehrend der automatischen
+  Intensitaets-Erkennung (Checksum-Fehler, "intensity adjusted to 16/8/0 bit") bricht der Treiber mit
+  `std::out_of_range: YdDataStream: read past end of buffer` ab (exit code -6). `check_mapping.sh` meldet
+  das als "Treiber abgestuerzt". Neu starten hilft. Ursache im YDLidar-SDK noch nicht untersucht.
 - `measure_map.py` ohne GUI: negative Koordinaten als `--points=-1.2,0.4,...` angeben.
 
 ## Hinweise fuer saubere Aufnahmen

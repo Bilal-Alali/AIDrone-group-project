@@ -15,3 +15,6 @@ bags/
 *.mcap
 maps/replay/
 *.posegraph
+
+# Logs von tools/check_mapping.sh
+logs/
