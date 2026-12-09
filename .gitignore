@@ -18,3 +18,7 @@ maps/replay/
 
 # Logs von tools/check_mapping.sh
 logs/
+
+# Karten: nur .pgm/.yaml/.png und README ins Repo, Rest bleibt lokal
+maps/*.data
+maps/*_slam_params.yaml
