@@ -1,7 +1,8 @@
 # 2D-Kartierung mit LiDAR (Handheld / Drohne)
 
 YDLIDAR T-mini Plus am Laptop, RF2O-Laser-Odometrie und slam_toolbox (online_async) unter ROS 2 Jazzy.
-Kein Flugcontroller, kein Pi.
+Kein Flugcontroller, kein Pi: FC und Pi fallen derzeit aus, deshalb laeuft die Kartierung nur mit dem
+LiDAR per USB am Laptop. Die Odometrie kommt aus den Scans (RF2O), nicht vom FC.
 
 ```
 /scan --(scan_filter)--> /scan_filtered --> RF2O ---------> TF odom -> base_footprint
@@ -29,6 +30,42 @@ source install/setup.bash
 ```
 
 Reihenfolge beim Sourcen in jedem Terminal: Jazzy, dann `~/drone_ws`, dann `<repo>/ros2_ws`.
+
+### Fremdpakete (Underlay `~/drone_ws`)
+
+Nicht im Repo, nur diese Stände sind getestet:
+
+| Paket | Quelle | Commit | Aenderung |
+|---|---|---|---|
+| YDLidar-SDK | github.com/YDLIDAR/YDLidar-SDK | `e008f32` | keine, nach `/usr/local` installiert |
+| ydlidar_ros2_driver | github.com/YDLIDAR/ydlidar_ros2_driver | `6b9f249` | Jazzy-Patch `ros2_ws/patches/ydlidar_ros2_driver_jazzy.patch` |
+| rf2o_laser_odometry | github.com/MAPIRlab/rf2o_laser_odometry (Branch `ros2`) | `b38c68e` | keine |
+| slam_toolbox, nav2_map_server | apt (`ros-jazzy-slam-toolbox`, `ros-jazzy-nav2-map-server`) | 2.8.5 / 1.3.14 | keine |
+
+```bash
+# SDK
+git clone https://github.com/YDLIDAR/YDLidar-SDK.git ~/YDLidar-SDK
+cd ~/YDLidar-SDK && git checkout e008f32 && mkdir -p build && cd build
+cmake .. && make && sudo make install
+
+# Treiber und RF2O
+mkdir -p ~/drone_ws/src && cd ~/drone_ws/src
+git clone https://github.com/YDLIDAR/ydlidar_ros2_driver.git
+git -C ydlidar_ros2_driver checkout 6b9f249
+git -C ydlidar_ros2_driver apply <repo>/ros2_ws/patches/ydlidar_ros2_driver_jazzy.patch
+git clone -b ros2 https://github.com/MAPIRlab/rf2o_laser_odometry.git
+git -C rf2o_laser_odometry checkout b38c68e
+cd ~/drone_ws && source /opt/ros/jazzy/setup.bash && colcon build --symlink-install
+
+# nur fuer fc_odom_bridge (spaeter mit FC)
+pip install --user pymavlink
+```
+
+**Treiber-Fix fuer Jazzy**: Der Treiber ruft `declare_parameter("name")` ohne Typ und ohne Standardwert
+auf. Diese Ueberladung gibt es im rclcpp von Jazzy nicht mehr, der Treiber kompiliert so nicht. Der Patch gibt jedem Parameter
+seinen Typ mit (`PARAMETER_STRING`, `_INTEGER`, `_BOOL`, `_DOUBLE`). Fuer `intensity_bit`, `debug`,
+`invalid_range_is_inf` und `m1_mode`..`m3_mode` wird stattdessen `dynamic_typing` gesetzt, weil
+deren Typ in den YAML-Dateien uneinheitlich ist. Der Patch aendert nur `src/ydlidar_ros2_driver_node.cpp`.
 
 ## Startcheck: ein Befehl
 
@@ -82,6 +119,9 @@ Die Live-Messung und Log-Auswertung macht `tools/check_mapping_probe.py` (wird v
 
 ## Startablauf (live)
 
+Empfohlen: `tools/check_mapping.sh --keep` (Abschnitt oben) startet den Launch, prueft ihn und laesst
+ihn fuer das Kartieren laufen. Von Hand:
+
 ```bash
 ls -l /dev/ttyUSB0                                  # LiDAR da? Gruppe dialout?
 ros2 launch drone_mapper mapping.launch.py          # Profil handheld, Filter an, RViz
@@ -124,6 +164,17 @@ Abspielrate 1.0 lassen: RF2O laeuft mit fester Wanduhr-Rate und verpasst bei sch
 Testdaten ohne Hardware: `python3 tools/bag/make_synthetic_bag.py bags/sim` erzeugt einen L-foermigen
 Raum (8 x 6 m) mit bekannter Geometrie. `map_stats.py --truth bags/sim_truth.json` misst dann die
 Abweichung der Karte zu den echten Waenden.
+
+## Profile
+
+Auswahl mit `profile:=` (Launch) bzw. `--profile` (`check_mapping.sh`). Gemeinsam: resolution 0.05 m,
+min_laser_range 0.15 m, Loop Closure an.
+
+| Profil | Datei | minimum_travel (m / rad) | max_laser_range | Suchfenster Scan Matching | Einsatz |
+|---|---|---|---|---|---|
+| `handheld` (Standard) | `config/slam_handheld.yaml` | 0.3 / 0.3 | 12 m | 0.5 m | LiDAR in der Hand oder auf dem Stuhl |
+| `slow_indoor` | `config/slam_slow_indoor.yaml` | 0.2 / 0.2 | 12 m | 0.3 m | enge Raeume, langsam |
+| `drone` | `config/slam_drone.yaml` | 0.3 / 0.3 | 10 m | 0.8 m | spaeter auf der Drohne (Neigung, Vibration) |
 
 ## Parameter und Begruendung
 
@@ -266,6 +317,13 @@ hilft (Begruendung des Profils `slow_indoor`).
   das als "Treiber abgestuerzt". Neu starten hilft. Ursache im YDLidar-SDK noch nicht untersucht.
 - `measure_map.py` ohne GUI: negative Koordinaten als `--points=-1.2,0.4,...` angeben.
 
+## Spaeter mit FC: fc_odom_bridge
+
+`ros2 run drone_mapper fc_odom_bridge` liest per pymavlink `LOCAL_POSITION_NED` und `ATTITUDE` vom FC
+(Parameter `connection`, Standard `udpin:0.0.0.0:14551`) und publiziert daraus `odom -> base_footprint`
+(NED nach ENU, Startpunkt = Nullpunkt). Ersetzt dann RF2O als Odometrie-Quelle, nie beide zugleich
+starten. Mit dem aktuellen Launch noch nicht verbunden und mangels FC seit dem Ausfall nicht getestet.
+
 ## Hinweise fuer saubere Aufnahmen
 
 1. LiDAR waagerecht und fest montieren (Stuhl oder Stativ besser als Hand), Kabel nicht im Sichtfeld.
@@ -280,3 +338,11 @@ hilft (Begruendung des Profils `slow_indoor`).
    spaeter mit besseren Parametern neu rechnen.
 9. Fuer die Evaluation: markante Strecken (Raumbreite, Tuer zu Tuer) mit dem Massband messen und mit
    `measure_map.py --csv` vergleichen. Unsicherheit der Messung in der Karte: +-1 Zelle (5 cm).
+
+## Offene Punkte
+
+- Massband-Messung markanter Strecken und Vergleich mit `tools/map/measure_map.py --csv`
+- weitere Aufnahmen: zweiter Raum, Gang oder Tuerdurchgang; erst danach die Profile allgemein bewerten
+- Ursache des sporadischen Treiber-Absturzes beim Start (`YdDataStream: read past end of buffer`)
+- nach Reparatur von FC und Pi: `fc_odom_bridge` testen und in den Launch einbinden (Auswahl RF2O oder FC)
+- LiDAR auf der Drohne: Profil `drone` mit echten Fluegen pruefen (Neigung, Doppelwaende)

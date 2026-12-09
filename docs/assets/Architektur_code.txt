@@ -1,3 +1,6 @@
+%% Stand 09.12.2026: Auf dem Pi laeuft relay.py mit pymavlink (nicht mavlink-routerd),
+%% die Bodenstation spricht MAVLink ueber pymavlink (nicht MAVROS).
+%% FC und Pi fallen derzeit aus; die Kartierung laeuft nur mit LiDAR am Laptop.
 flowchart LR
     classDef onboard_fc fill:#1e3a8a,stroke:#3b82f6,stroke-width:2px,color:#fff
     classDef onboard_pi fill:#065f46,stroke:#10b981,stroke-width:2px,color:#fff
@@ -13,7 +16,7 @@ flowchart LR
         end
 
         subgraph S2 ["Schicht 2: Raspberry Pi Zero"]
-            S2_CORE["Verarbeitung:<br/>1. mavlink-routerd (UART ↔ WLAN UDP)<br/>2. Ein Failsafe Mechanismus<br/>3. System-Monitoring (CPU/RAM/etc)"]:::onboard_pi
+            S2_CORE["Verarbeitung:<br/>1. relay.py mit pymavlink (UART ↔ WLAN UDP)<br/>2. Ein Failsafe Mechanismus<br/>3. System-Monitoring (CPU/RAM/etc)"]:::onboard_pi
         end
 
         S1_CORE <-->|"UART (SERIAL1)<br/>MAVLink 2 (921600 Bd)"| S2_CORE
@@ -37,6 +40,6 @@ flowchart LR
 
     L1 ==>|"Manuelle Übernahme / Notaus"| S1_CORE
     S2_CORE <==>|"Pose, LiDAR, Status ↔ Geschwindigkeitsbefehle"| L2
-    L2 <==>|"MAVROS 2"| S3_SLAM
+    L2 <==>|"pymavlink (UDP)"| S3_SLAM
     S1_CORE -.->|"Analog-Video"| L3
     L3 ==>|"USB 2.0 Video-Stream"| S3_VID

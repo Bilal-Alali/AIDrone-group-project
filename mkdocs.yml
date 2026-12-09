@@ -23,7 +23,7 @@ nav:
       - EKF Indoor Tuning (No GPS): autopilot/indoor_tuning.md
       - Safety Concept & Failsafes: autopilot/safety.md
   - Software & ROS 2:
-      - Companion Computer (mavlink-router): software/companion.md
+      - Companion Computer (relay.py): software/companion.md
       - Video Pipeline: software/video.md
       - 2D/3D SLAM & Mapping: software/mapping.md
       - Autonomous Exploration: software/exploration.md
