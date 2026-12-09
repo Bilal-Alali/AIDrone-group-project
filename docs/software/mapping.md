@@ -186,6 +186,60 @@ beim Replay aendern.
 Die Reihenfolge der Varianten ist belastbar, die absoluten Werte gelten nur fuer den Testraum.
 Endgueltig entscheiden Bags aus der Halle (Replay mit `-n` gegen den Standard vergleichen).
 
+## Test mit echtem LiDAR (stuhl_test)
+
+Erster Vergleich der Konfigurationen auf einer echten Aufnahme statt auf synthetischen Bags (09.12.2026).
+
+**Aufbau**: ein Raum, T-mini Plus auf dem Stuhl, ein Lauf mit Rueckkehr zum Start. Live-Kartierung mit
+Profil `handheld` (Scan-Filter an). Bag `bags/stuhl_test`: 51 s, 499 Scans. Laut RF2O-Odometrie im Replay
+10.1 m Weg, 603 Grad Drehung insgesamt, maximal 2.1 m vom Start entfernt, Endpunkt 0.5 m vom Start.
+
+**Vorgehen**: Replay mit `tools/bag/replay_bag.sh`, jede Variante zweimal (Replays auf echten Daten sind
+nicht exakt reproduzierbar), Kennzahlen mit `tools/map/map_stats.py`.
+
+- **alt**: `slam_handheld.yaml` aus Commit 4612c07 (travel 0.02 / 0.02 rad, min_laser_range 0.0),
+  ohne Scan-Filter (`-n`): `git show 4612c07:ros2_ws/src/drone_mapper/config/slam_handheld.yaml`
+- **travel 0.2**: aktuelles `slam_handheld.yaml`, nur `minimum_travel_distance` 0.3 -> 0.2, mit Filter
+- **travel 0.3**: aktuelles Profil `handheld`, mit Filter
+
+| Variante | belegt (Zellen) | frei (m²) | vereinzelt | Flecken | Wanddicke |
+|---|---|---|---|---|---|
+| alt (Lauf 1 / 2) | 5536 / 5514 | 79.0 / 79.0 | 2.2 / 1.9 % | 156 / 137 | 0.89 / 0.92 |
+| travel 0.2 (Lauf 1 / 2) | 2817 / 2819 | 73.9 / 73.9 | 2.1 / 2.7 % | 81 / 92 | 1.20 / 1.19 |
+| **travel 0.3** (Lauf 1 / 2) | **1739 / 1739** | 73.0 / 73.0 | 2.5 / 2.5 % | 68 / 68 | 1.04 / 1.04 |
+| Live-Karte (handheld) | 1773 | 72.7 | 2.8 % | 79 | 1.10 |
+
+![Vergleich der Rohkarten: alt, travel 0.2, travel 0.3, Live-Karte](../assets/stuhl_test_vergleich.png)
+
+*Rohkarten ohne Bereinigung, gemeinsamer Ausschnitt, Gitter 1 m. Von links: alt, travel 0.2, travel 0.3, Live-Karte.*
+
+**Ergebnis fuer diese Aufnahme**:
+
+- Die bekannte freie Flaeche ist bei allen Varianten fast gleich (73-79 m²), alle Karten decken also
+  denselben Raum ab. Die alte Config braucht dafuer gut dreimal so viele belegte Zellen wie travel 0.3:
+  Im Bild sind die Waende doppelt bis dreifach und ausgefranst, die Einbuchtungen der linken Wand
+  sind kaum zu erkennen.
+- travel 0.2 hat 62 % mehr belegte Zellen als travel 0.3. Sichtbar doppelt sind die Einbuchtungen der
+  linken Wand und die obere Wand. Mit travel 0.3 sind die Waende einfach und die Ecken scharf. Die
+  Live-Karte sieht fast gleich aus.
+- Die Wiederholungen weichen kaum ab (travel 0.3 identisch, travel 0.2 um 2 Zellen, alt um 22 Zellen).
+  Die Unterschiede zwischen den Varianten sind also deutlich groesser als die Streuung der Replays.
+- Die rechte Wand ist in allen Varianten zerfasert, liegt also nicht an der Config.
+- Die Kennzahl **Wanddicke** passt hier nicht zum Bild: Die schlechteste Karte (alt) hat den kleinsten
+  Wert, weil zerfaserte, einzelne Linien beidseitig an freie Zellen grenzen. Auf echten Daten sind die
+  belegten Zellen bei gleicher freier Flaeche und das Bild aussagekraeftiger.
+
+**Einschraenkungen**: ein Raum, ein Lauf von 51 s, noch keine Massband-Werte. Die Kennzahlen bewerten
+nur Schaerfe und Rauschen der Karte, nicht ob die Masse stimmen. Die Aussage "travel 0.3 ist besser als
+0.2" gilt fuer diese Aufnahme, nicht allgemein. Insbesondere ist nicht geprueft, ob 0.2 in engen Raeumen
+hilft (Begruendung des Profils `slow_indoor`).
+
+**Offene Punkte**:
+
+- Massband-Messung markanter Strecken und Vergleich mit `tools/map/measure_map.py --csv`
+- zweiter Raum
+- Gang oder Tuerdurchgang (wenig Struktur, Raumwechsel)
+
 ## Bekannte Probleme
 
 - **QoS Best Effort / Reliable**: Der Treiber publiziert `/scan` mit SensorDataQoS (Best Effort).
