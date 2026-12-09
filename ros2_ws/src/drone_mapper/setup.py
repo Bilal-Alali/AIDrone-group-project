@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'mapper_node = drone_mapper.mapper_node:main',
             'scan_filter = drone_mapper.scan_filter:main',
+            'fc_odom_bridge = drone_mapper.fc_odom_bridge:main',
         ],
     },
 )
