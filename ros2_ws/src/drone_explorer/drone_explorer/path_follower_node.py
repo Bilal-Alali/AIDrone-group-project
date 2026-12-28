@@ -7,7 +7,7 @@ die Position aus der Karte (TF map -> base_link). Sie dreht sich nicht, das LiDA
 
 Sicherheit:
   - startet nur mit ArduPilot-Simulation (Parameter SIM_SPEEDUP), nie mit echter Drohne
-  - Position, Weg oder Laser zu alt -> anhalten und schweben
+  - Position, Weg oder Laser zu alt -> anhalten und schweben, nach land_after Sekunden landen
   - Hindernis in Flugrichtung naeher als stop_dist -> anhalten, unabhaengig von der Karte
   - wechselt jemand den Flugmodus, sendet der Knoten nichts mehr
 """
@@ -76,9 +76,12 @@ class PathFollower(Node):
         self.declare_parameter("speed", 0.5)         # hoechste Geschwindigkeit in m/s
         self.declare_parameter("lookahead", 0.2)     # so weit voraus auf dem Weg zielen (m)
         self.declare_parameter("stop_dist", 0.35)    # Hindernis naeher -> sofort anhalten (m)
-        self.declare_parameter("timeout", 3.0)       # Daten aelter als das -> anhalten (s)
+        self.declare_parameter("sensor_timeout", 0.7)  # Laser oder Position aelter -> anhalten (s)
+        self.declare_parameter("timeout", 3.0)       # Weg aelter als das -> anhalten (s), kommt nur etwa 1x pro s
+        self.declare_parameter("land_after", 10.0)   # so lange auf fehlende Daten warten, dann landen (s)
         self.p = {n: self.get_parameter(n).value for n in
-                  ("map_frame", "robot_frame", "altitude", "speed", "lookahead", "stop_dist", "timeout")}
+                  ("map_frame", "robot_frame", "altitude", "speed", "lookahead", "stop_dist", "timeout", "sensor_timeout",
+                   "land_after")}
 
         self.link = mavutil.mavlink_connection(self.get_parameter("connection").value)
         self.is_sim = False
@@ -87,6 +90,8 @@ class PathFollower(Node):
         self.height = None
         self.phase = "WAIT"
         self.last_request = -1e9
+        self.lost_since = None                       # seit wann Daten fehlen
+        self.landing = False                         # Modus LAND wurde schon erreicht
 
         self.path, self.path_time = [], None
         self.scan, self.scan_time = None, None
@@ -119,13 +124,13 @@ class PathFollower(Node):
             t = self.tf_buffer.lookup_transform(self.p["map_frame"], self.p["robot_frame"], Time())
         except Exception:
             return None
-        if self.now() - Time.from_msg(t.header.stamp).nanoseconds * 1e-9 > self.p["timeout"]:
+        if self.now() - Time.from_msg(t.header.stamp).nanoseconds * 1e-9 > self.p["sensor_timeout"]:
             return None
         q, v = t.transform.rotation, t.transform.translation
         return v.x, v.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
-    def fresh(self, stamp):
-        return stamp is not None and self.now() - stamp <= self.p["timeout"]
+    def fresh(self, stamp, limit="timeout"):
+        return stamp is not None and self.now() - stamp <= self.p[limit]
 
     def read_mavlink(self):
         for _ in range(300):
@@ -183,7 +188,7 @@ class PathFollower(Node):
             return
 
         if self.phase == "WAIT":
-            if self.path and self.fresh(self.path_time) and self.fresh(self.scan_time) and self.pose():
+            if self.path and self.fresh(self.path_time) and self.fresh(self.scan_time, "sensor_timeout") and self.pose():
                 self.set_phase("ARM", "Weg und Position da, starte Motoren")
         elif self.phase == "ARM":
             if self.armed and self.mode == "GUIDED":
@@ -208,7 +213,11 @@ class PathFollower(Node):
         elif self.phase == "LAND":
             if not self.armed:
                 self.set_phase("STOPPED", "gelandet")
-            elif self.mode != "LAND" and self.every(1.0):
+            elif self.mode == "LAND":
+                self.landing = True
+            elif self.landing or self.mode != "GUIDED":   # jemand hat umgeschaltet: Mensch hat Vorrang
+                self.set_phase("STOPPED", "Modus ist %s, ich sende nichts mehr" % self.mode)
+            elif self.every(1.0):
                 self.link.set_mode("LAND")
 
     def follow(self):
@@ -216,9 +225,17 @@ class PathFollower(Node):
         if self.height is not None:                 # Hoehe halten
             down = max(-0.3, min(0.3, 0.8 * (self.height - self.p["altitude"])))
         pose = self.pose()
-        if pose is None or not self.fresh(self.scan_time) or not self.fresh(self.path_time):
-            self.warn("Position, Laser oder Weg fehlt: anhalten")
+        missing = [name for name, ok in (("Position", pose is not None), ("Laser", self.fresh(self.scan_time, "sensor_timeout")),
+                                         ("Weg", self.fresh(self.path_time))) if not ok]
+        if missing:
+            names = ", ".join(missing)
+            if self.lost_since is None:
+                self.lost_since = self.now()
+            if self.now() - self.lost_since >= self.p["land_after"]:
+                return self.set_phase("LAND", "%s fehlt seit %.0f s, lande" % (names, self.p["land_after"]))
+            self.warn("%s fehlt: anhalten und warten" % names)
             return self.send_velocity(0, 0, down)
+        self.lost_since = None
         if not self.path:
             self.warn("Kein sicherer Weg: schweben und warten")
             return self.send_velocity(0, 0, down)

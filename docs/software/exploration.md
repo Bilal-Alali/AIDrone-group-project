@@ -164,13 +164,35 @@ unterschritten. Ein Anstoßen war in den Messdaten nicht zu erkennen.
 
 - **Nur Simulation:** Der Wegfolger sendet erst Flugbefehle, wenn er die ArduPilot-Simulation erkannt
   hat (Parameter `SIM_SPEEDUP`).
-- **Daten fehlen:** Sind Position, Laser oder Weg älter als 3 Sekunden, soll die Drohne anhalten und schweben.
+- **Daten fehlen:** Die Drohne hält an und schwebt, wenn Laser oder Position älter als 0,7 Sekunden sind
+  oder der Weg älter als 3 Sekunden ist. Der Weg wird nur etwa einmal pro Sekunde berechnet, deshalb ist
+  die Grenze dort höher. Kommen die Daten zurück, fliegt sie weiter. Fehlen sie 10 Sekunden lang, landet sie.
 - **Hindernis voraus:** Misst der Laser in Flugrichtung weniger als 35 cm, soll sie sofort anhalten,
   auch wenn die Karte dort frei ist.
 - **Mensch hat Vorrang:** Ändert jemand den Flugmodus, sendet der Wegfolger nichts mehr.
 
-> **Noch nicht geprüft:** Diese Fehlerfälle sind programmiert, wurden im Flug aber noch nicht gezielt ausgelöst.
-> Sie ersetzen nicht den Not-Aus der echten Drohne.
+### Geprüfte Fehlerfälle
+
+Jeder Fehler wurde in der Simulation einmal während des Flugs absichtlich ausgelöst. Die Drohne flog dabei
+etwa 0,3 bis 0,5 m/s.
+
+| Fehler | Verhalten der Drohne | Weg bis zum Stillstand | Landung beginnt nach |
+|---|---|---|---|
+| Laser fällt kurz aus | hält an, fliegt danach weiter | nicht gemessen | keine Landung |
+| Laser fällt dauerhaft aus | hält an, landet | 0,65 m | 10,8 s |
+| Position fällt aus (Cartographer beendet) | hält an, landet | 0,68 m | 10,9 s |
+| Explorer stürzt ab | hält an, landet | 1,71 m | 13,0 s |
+| Wegfolger wird mit `Strg+C` beendet | landet | nicht gemessen | sofort |
+| Mensch schaltet auf `LAND` | Wegfolger sendet nichts mehr, Drohne landet | nicht gemessen | sofort |
+| Mensch unterbricht die automatische Landung | Wegfolger sendet nichts mehr | nicht gemessen | keine erneute Landung |
+
+Im ersten Test galt für alle Daten die Grenze von 3 Sekunden. Nach einem Ausfall von Laser oder Position
+flog die Drohne noch etwa 1,8 m weiter. Deshalb wurde die Grenze für beide auf 0,7 Sekunden gesenkt. Stürzt nur
+der Explorer ab, ist der Weg länger, aber Laser und Position funktionieren dabei noch.
+
+> **Noch nicht geprüft:** Das Anhalten vor einem plötzlich auftauchenden Hindernis und eine Karte, die
+> stehen bleibt, während die Position weiterläuft. Alle Tests fanden nur in der Simulation statt und
+> ersetzen nicht den Not-Aus der echten Drohne.
 
 ## Simulation starten
 
@@ -231,7 +253,7 @@ ros2 run drone_explorer explorer --ros-args -p robot_frame:=base_footprint -p pl
 
 ## Nächste Schritte
 
-1. Fehlerfälle in der Simulation gezielt auslösen (Laser, Karte oder Position fallen aus)
+1. Restliche Fehlerfälle in der Simulation testen (plötzliches Hindernis, stehende Karte)
 2. Explorer mit der Live-Karte des echten LiDAR testen
 3. Drohne ausmessen und `wall_dist` anpassen
 4. Autonomer Flug mit der echten Drohne, erst wenn sie ohne GPS stabil schwebt und der Not-Aus getestet ist
