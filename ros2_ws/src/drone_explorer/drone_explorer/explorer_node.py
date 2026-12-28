@@ -24,7 +24,7 @@ from std_msgs.msg import String, ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_ros import Buffer, TransformListener
 
-from .frontiers import choose_goal
+from .frontiers import choose_goal, three_states
 from .planner import distance_map, passable_cells, path_to
 
 
@@ -34,10 +34,13 @@ class ExplorerNode(Node):
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("robot_frame", "base_link")
         self.declare_parameter("free_thresh", 50)        # Belegung < 50 gilt als frei (Cartographer: neue freie Zellen ca. 48)
+        self.declare_parameter("occ_thresh", 55)         # ab hier Hindernis, dazwischen unsicher = unbekannt
         self.declare_parameter("min_frontier_size", 10)  # kleinere Gruppen = Rauschen
         self.declare_parameter("min_goal_dist", 0.5)     # Ziele naeher als 0.5 m ueberspringen
         self.declare_parameter("wall_dist", 0.4)         # Mindestabstand Ziel - Wand in m (halbe Drohnenbreite + Reserve)
         self.declare_parameter("size_gain", 0.5)         # so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur Entfernung)
+        self.declare_parameter("keep_goal", 1.0)         # Bonus in m fuer das bisherige Ziel (gegen Hin-und-her-Springen)
+        self.declare_parameter("visited_radius", 1.0)    # um erreichte Ziele herum (m) kein neues Ziel setzen
         self.declare_parameter("plan_path", True)        # False: nur Luftlinie, z. B. wenn das LiDAR getragen wird
         self.declare_parameter("home_reached_dist", 0.3) # ab hier gilt "am Start angekommen"
         self.declare_parameter("empty_checks", 10)       # so oft hintereinander kein Ziel -> zurueck zum Start
@@ -61,6 +64,8 @@ class ExplorerNode(Node):
         self.home = None          # (x, y) in Metern, erste bekannte Position
         self.state = "EXPLORING"
         self.empty_count = 0
+        self.last_goal = None     # letztes Ziel (x, y) in Metern
+        self.visited = []         # erreichte Ziele (x, y): dort nicht noch einmal hinfliegen
         self.had_goal = False     # erst nach dem ersten Ziel darf die Erkundung enden
         self.create_timer(1.0 / self.get_parameter("rate_hz").value, self.step)
         self.get_logger().info("Explorer gestartet, warte auf /map und TF %s -> %s"
@@ -103,6 +108,12 @@ class ExplorerNode(Node):
 
         info = self.map.info
         grid = np.array(self.map.data, dtype=np.int8).reshape(info.height, info.width)
+        grid = three_states(grid, self.get_parameter("free_thresh").value, self.get_parameter("occ_thresh").value)
+
+        # Ziel erreicht? Dann merken, sonst pendelt die Drohne ewig vor Stellen, die unbekannt bleiben
+        if self.last_goal is not None and math.dist(pos, self.last_goal) <= self.get_parameter("min_goal_dist").value:
+            self.visited.append(self.last_goal)
+            self.last_goal = None
 
         goal_xy, clusters, path = None, [], []
         start = self.to_cell(*pos)
@@ -120,14 +131,18 @@ class ExplorerNode(Node):
                 min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution,
                 wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution,
                 size_gain=self.get_parameter("size_gain").value,
-                path_dist=dist)
+                path_dist=dist,
+                last_goal=self.to_cell(*self.last_goal) if self.last_goal else None,
+                keep_cells=self.get_parameter("keep_goal").value / info.resolution,
+                visited=[self.to_cell(*v) for v in self.visited],
+                visited_cells=self.get_parameter("visited_radius").value / info.resolution)
             if goal_rc is not None:
                 if self.state == "RETURN_HOME":
                     self.get_logger().info("Neues Ziel gefunden: Erkundung geht weiter")
                 self.state = "EXPLORING"
                 self.had_goal = True
                 self.empty_count = 0
-                goal_xy = self.to_xy(*goal_rc)
+                goal_xy = self.last_goal = self.to_xy(*goal_rc)
                 if dist is not None:
                     path = path_to(passable, dist, prev, goal_rc)
                 self.get_logger().info("%d Frontier-Gruppen, naechstes Ziel: x=%.2f m, y=%.2f m"

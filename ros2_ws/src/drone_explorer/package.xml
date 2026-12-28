@@ -12,7 +12,12 @@
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- maze_sim.launch.py braucht zusaetzlich ardupilot_gz_bringup (ardu_ws) und cartographer_ros -->
+  <!-- path_follower braucht zusaetzlich das Python-Paket pymavlink (mit pip installieren) -->
   <exec_depend>python3-numpy</exec_depend>
 
   <export>

@@ -11,6 +11,16 @@ import numpy as np
 UNKNOWN = -1
 
 
+def three_states(grid, free_thresh=50, occ_thresh=55):
+    """Vereinfacht die Karte auf 0 = frei, 100 = Hindernis, -1 = unbekannt.
+    Werte dazwischen (free_thresh..occ_thresh) sind unsicher und gelten als unbekannt.
+    Wichtig bei Cartographer: am Rand zum Unbekannten stehen Werte um 50, das sind keine Waende."""
+    out = np.full_like(grid, UNKNOWN)
+    out[(grid >= 0) & (grid < free_thresh)] = 0
+    out[grid >= occ_thresh] = 100
+    return out
+
+
 def find_frontier_cells(grid, free_thresh=25):
     """grid: 2D-Array (Zeile = y, Spalte = x) mit -1 unbekannt, 0..100 Belegung.
     Gibt ein bool-Array zurueck: True = Frontier-Zelle."""
@@ -94,7 +104,8 @@ def cluster_extent(cells):
 
 
 def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
-                wall_dist_cells=0, size_gain=0.0, path_dist=None):
+                wall_dist_cells=0, size_gain=0.0, path_dist=None,
+                last_goal=None, keep_cells=0, visited=(), visited_cells=0):
     """Waehlt das naechste Erkundungsziel: kurzer Weg und grosse Oeffnung sind gut.
     Bewertung = Entfernung - size_gain * Laenge der Gruppe, der kleinste Wert gewinnt.
     robot_rc: Position der Drohne als (zeile, spalte).
@@ -104,6 +115,10 @@ def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
     size_gain: so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur die Entfernung zaehlt).
     path_dist: Weglaengen aus planner.distance_map. Dann zaehlt der echte Weg um Waende herum
                statt der Luftlinie, und nicht erreichbare Ziele werden uebersprungen.
+    last_goal, keep_cells: ein Ziel nahe am letzten Ziel bekommt keep_cells Bonus,
+               damit die Drohne nicht zwischen zwei aehnlich guten Zielen pendelt.
+    visited, visited_cells: Zellen, an denen die Drohne schon war. Im Umkreis visited_cells
+               wird kein Ziel mehr gesetzt (z. B. offener Ausgang, den der Laser nie ganz sieht).
     Gibt (ziel_rc, alle_gruppen) zurueck; ziel_rc ist None, wenn es kein erlaubtes Ziel mehr gibt."""
     frontier = find_frontier_cells(grid, free_thresh)
     clusters = cluster_frontiers(frontier, min_size)
@@ -111,10 +126,15 @@ def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
     if path_dist is not None:
         unreachable = ~np.isfinite(path_dist)
         blocked = unreachable if blocked is None else blocked | unreachable
+    if len(visited) and visited_cells > 0:
+        blocked = np.zeros(grid.shape, dtype=bool) if blocked is None else blocked.copy()
+        rr, cc = np.ogrid[:grid.shape[0], :grid.shape[1]]
+        for r, c in visited:
+            blocked |= (rr - r) ** 2 + (cc - c) ** 2 <= visited_cells ** 2
     best, best_cost = None, None
     for cells in clusters:
         target = cluster_target(cells, blocked)
-        if target is None:           # ganze Gruppe zu nah an der Wand oder nicht erreichbar
+        if target is None:           # ganze Gruppe zu nah an der Wand, nicht erreichbar oder schon besucht
             continue
         tr, tc = target
         d = ((tr - robot_rc[0]) ** 2 + (tc - robot_rc[1]) ** 2) ** 0.5
@@ -123,6 +143,8 @@ def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
         if path_dist is not None:
             d = path_dist[tr, tc]
         cost = d - size_gain * cluster_extent(cells)
+        if last_goal is not None and np.hypot(tr - last_goal[0], tc - last_goal[1]) <= keep_cells:
+            cost -= keep_cells
         if best_cost is None or cost < best_cost:
             best, best_cost = (tr, tc), cost
     return best, clusters
