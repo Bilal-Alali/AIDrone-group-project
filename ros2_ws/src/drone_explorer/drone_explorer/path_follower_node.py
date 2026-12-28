@@ -8,7 +8,7 @@ die Position aus der Karte (TF map -> base_link). Sie dreht sich nicht, das LiDA
 Sicherheit:
   - startet nur mit ArduPilot-Simulation (Parameter SIM_SPEEDUP), nie mit echter Drohne
   - Position, Weg oder Laser zu alt -> anhalten und schweben, nach land_after Sekunden landen
-  - Hindernis in Flugrichtung naeher als stop_dist -> anhalten, unabhaengig von der Karte
+  - Laser bremst vor Hindernissen und haelt stop_dist Abstand, unabhaengig von der Karte
   - wechselt jemand den Flugmodus, sendet der Knoten nichts mehr
 """
 import math
@@ -55,15 +55,33 @@ def carrot(path, pos, lookahead):
             return q[0], q[1], rest
 
 
-def nearest_ahead(ranges, angle_min, angle_inc, range_min, direction, half_width=math.radians(50)):
-    """Kleinste Laser-Entfernung im Bereich um die Flugrichtung (Winkel relativ zur Drohne)."""
-    best = math.inf
+def nearest_points(ranges, angle_min, angle_inc, range_min, sectors=36):
+    """Naechster Laserpunkt in jedem Sektor rund um die Drohne: Liste von (Entfernung, Winkel)."""
+    best = {}
     for i, r in enumerate(ranges):
         if math.isfinite(r) and r > range_min:
-            diff = angle_min + i * angle_inc - direction
-            if abs(math.atan2(math.sin(diff), math.cos(diff))) <= half_width:
-                best = min(best, r)
-    return best
+            angle = angle_min + i * angle_inc
+            k = int((angle % (2 * math.pi)) / (2 * math.pi) * sectors)
+            if k not in best or r < best[k][0]:
+                best[k] = (r, angle)
+    return list(best.values())
+
+
+def safe_velocity(vx, vy, points, stop_dist, gain, max_speed):
+    """Begrenzt die Geschwindigkeit so, dass die Drohne nirgends anstoesst.
+    Auf jeden Laserpunkt zu ist hoechstens gain * (Entfernung - stop_dist) erlaubt: weit weg volle Fahrt,
+    nahe dran langsam, bei stop_dist null, noch naeher weicht sie zurueck. Seitlich vorbei bleibt erlaubt.
+    Gibt (0, 0) zurueck, wenn sich die Grenzen widersprechen (z. B. zu enger Durchgang)."""
+    limits = [(math.cos(a), math.sin(a), gain * (r - stop_dist)) for r, a in points]
+    for _ in range(50):
+        over, ux, uy = max(((vx * ux + vy * uy - lim, ux, uy) for ux, uy, lim in limits), default=(0.0, 0.0, 0.0))
+        if over <= 0.01:
+            break
+        vx, vy = vx - over * ux, vy - over * uy
+    else:
+        return 0.0, 0.0
+    v = math.hypot(vx, vy)
+    return (vx, vy) if v <= max_speed else (vx * max_speed / v, vy * max_speed / v)
 
 
 class PathFollower(Node):
@@ -75,12 +93,13 @@ class PathFollower(Node):
         self.declare_parameter("altitude", 1.2)      # Flughoehe in m
         self.declare_parameter("speed", 0.5)         # hoechste Geschwindigkeit in m/s
         self.declare_parameter("lookahead", 0.2)     # so weit voraus auf dem Weg zielen (m)
-        self.declare_parameter("stop_dist", 0.35)    # Hindernis naeher -> sofort anhalten (m)
+        self.declare_parameter("stop_dist", 0.4)     # so nah darf ein Hindernis kommen, ab Mitte der Drohne (m)
+        self.declare_parameter("brake_gain", 0.6)    # erlaubte Geschwindigkeit je Meter Abstand (1/s), kleiner = frueher bremsen
         self.declare_parameter("sensor_timeout", 0.7)  # Laser oder Position aelter -> anhalten (s)
         self.declare_parameter("timeout", 3.0)       # Weg aelter als das -> anhalten (s), kommt nur etwa 1x pro s
         self.declare_parameter("land_after", 10.0)   # so lange auf fehlende Daten warten, dann landen (s)
         self.p = {n: self.get_parameter(n).value for n in
-                  ("map_frame", "robot_frame", "altitude", "speed", "lookahead", "stop_dist", "timeout", "sensor_timeout",
+                  ("map_frame", "robot_frame", "altitude", "speed", "lookahead", "stop_dist", "brake_gain", "timeout", "sensor_timeout",
                    "land_after")}
 
         self.link = mavutil.mavlink_connection(self.get_parameter("connection").value)
@@ -238,23 +257,22 @@ class PathFollower(Node):
         self.lost_since = None
         if not self.path:
             self.warn("Kein sicherer Weg: schweben und warten")
-            return self.send_velocity(0, 0, down)
 
         x, y, yaw = pose
-        cx, cy, rest = carrot(self.path, (x, y), self.p["lookahead"])
+        # ohne Weg auf der Stelle bleiben, aber weiter Abstand zu Hindernissen halten
+        cx, cy, rest = carrot(self.path or [(x, y)], (x, y), self.p["lookahead"])
         dx, dy = cx - x, cy - y
         dist = math.hypot(dx, dy)
-        if dist < 0.05:
-            return self.send_velocity(0, 0, down)
-        speed = min(self.p["speed"], 0.8 * max(rest, dist))      # vor dem Ziel langsamer
+        speed = min(self.p["speed"], 0.8 * max(rest, dist)) if dist >= 0.05 else 0.0   # vor dem Ziel langsamer
         direction = math.atan2(dy, dx) - yaw                      # Richtung relativ zur Drohne
         s = self.scan
-        near = nearest_ahead(s.ranges, s.angle_min, s.angle_increment, s.range_min, direction)
-        if near < self.p["stop_dist"]:
-            self.warn("Hindernis in Flugrichtung, %.2f m: anhalten" % near)
-            return self.send_velocity(0, 0, down)
+        points = nearest_points(s.ranges, s.angle_min, s.angle_increment, s.range_min)
+        vx, vy = safe_velocity(speed * math.cos(direction), speed * math.sin(direction), points,
+                               self.p["stop_dist"], self.p["brake_gain"], self.p["speed"])
+        if speed > 0.1 and math.hypot(vx, vy) < 0.05:
+            self.warn("Hindernis im Weg, %.2f m: anhalten" % min(r for r, _ in points))
         # MAVLink: rechts ist positiv, ROS: links ist positiv
-        self.send_velocity(speed * math.cos(direction), -speed * math.sin(direction), down)
+        self.send_velocity(vx, -vy, down)
 
     def shutdown(self):
         if self.is_sim and self.armed and self.phase in ("TAKEOFF", "FOLLOW", "LAND") and self.mode in ("GUIDED", "LAND"):

@@ -167,8 +167,9 @@ unterschritten. Ein Anstoßen war in den Messdaten nicht zu erkennen.
 - **Daten fehlen:** Die Drohne hält an und schwebt, wenn Laser oder Position älter als 0,7 Sekunden sind
   oder der Weg älter als 3 Sekunden ist. Der Weg wird nur etwa einmal pro Sekunde berechnet, deshalb ist
   die Grenze dort höher. Kommen die Daten zurück, fliegt sie weiter. Fehlen sie 10 Sekunden lang, landet sie.
-- **Hindernis voraus:** Misst der Laser in Flugrichtung weniger als 35 cm, soll sie sofort anhalten,
-  auch wenn die Karte dort frei ist.
+- **Hindernis in der Nähe:** Je näher ein Hindernis ist, desto langsamer darf die Drohne darauf zufliegen.
+  Das gilt in alle Richtungen und unabhängig von der Karte. Bei 40 cm ab der Mitte der Drohne ist Schluss,
+  noch näher weicht sie zurück. An einer Wand entlang darf sie weiterfliegen.
 - **Mensch hat Vorrang:** Ändert jemand den Flugmodus, sendet der Wegfolger nichts mehr.
 
 ### Geprüfte Fehlerfälle
@@ -190,9 +191,33 @@ Im ersten Test galt für alle Daten die Grenze von 3 Sekunden. Nach einem Ausfal
 flog die Drohne noch etwa 1,8 m weiter. Deshalb wurde die Grenze für beide auf 0,7 Sekunden gesenkt. Stürzt nur
 der Explorer ab, ist der Weg länger, aber Laser und Position funktionieren dabei noch.
 
-> **Noch nicht geprüft:** Das Anhalten vor einem plötzlich auftauchenden Hindernis und eine Karte, die
-> stehen bleibt, während die Position weiterläuft. Alle Tests fanden nur in der Simulation statt und
-> ersetzen nicht den Not-Aus der echten Drohne.
+### Plötzliche Hindernisse
+
+In der Simulation erschien während des Flugs eine Kiste (50 x 50 cm) direkt auf dem geplanten Weg.
+
+- **Erster Versuch:** Eine Kiste in 2 m Entfernung wurde umflogen. Mit einer zweiten in 1,2 m Entfernung stieß
+  die Drohne zusammen und blieb hängen. Sie bremste erst 35 cm vor dem Hindernis und achtete nur auf die
+  Flugrichtung.
+- **Lösung:** Der Wegfolger bremst jetzt stufenlos und beachtet Hindernisse rundherum.
+- **Zweiter Versuch:** Vier Kisten in einem Flug wurden umflogen. Danach erkundete die Drohne das restliche
+  Labyrinth, kehrte zurück und landete selbstständig (397 m² kartiert, etwa 176 m Strecke).
+
+| Kiste | Abstand der Kiste beim Erscheinen | kleinster Abstand beim Umfliegen |
+|---|---|---|
+| 1 | 1,64 m | 0,51 m |
+| 2 | 0,80 m | 0,32 m |
+| 3 | 0,71 m | 0,33 m |
+| 4 | 0,81 m | 0,43 m |
+
+Alle Abstände gelten ab der Mitte der Drohne. Die simulierte Drohne reicht an den Ecken etwa 0,36 m weit. Bei den
+Kisten 2 und 3 blieb also praktisch keine Reserve. Für Räume mit Personen muss die Drohne langsamer
+fliegen oder mehr Abstand halten.
+
+![Karte mit den vier plötzlichen Hindernissen](../assets/exploration_hindernisse.png)
+
+> **Noch nicht geprüft:** Hindernisse, die sich bewegen, und eine Karte, die stehen bleibt, während die
+> Position weiterläuft. Alle Tests fanden nur in der Simulation statt und ersetzen nicht den Not-Aus der
+> echten Drohne.
 
 ## Simulation starten
 
@@ -253,7 +278,7 @@ ros2 run drone_explorer explorer --ros-args -p robot_frame:=base_footprint -p pl
 
 ## Nächste Schritte
 
-1. Restliche Fehlerfälle in der Simulation testen (plötzliches Hindernis, stehende Karte)
+1. Restliche Fälle in der Simulation testen (bewegte Hindernisse, stehende Karte)
 2. Explorer mit der Live-Karte des echten LiDAR testen
 3. Drohne ausmessen und `wall_dist` anpassen
 4. Autonomer Flug mit der echten Drohne, erst wenn sie ohne GPS stabil schwebt und der Not-Aus getestet ist
