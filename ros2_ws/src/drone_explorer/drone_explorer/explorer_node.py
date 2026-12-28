@@ -1,7 +1,7 @@
 """Erkundungs-Knoten (Aufgabe 4).
 
 Liest die live wachsende Karte (/map) und die Position der Drohne (TF map -> base_link),
-sucht Frontiers (Grenze bekannt/unbekannt), waehlt das naechste Ziel und zeigt alles in RViz.
+sucht Frontiers (Grenze bekannt/unbekannt), waehlt ein Ziel (kurzer Weg, grosse Oeffnung) und zeigt alles in RViz.
 Gibt es kein erlaubtes Ziel mehr, wird der Startpunkt als Ziel gesetzt (zurueck zum Start).
 Taucht auf dem Rueckweg wieder ein Ziel auf, wird weiter erkundet. Erst DONE ist endgueltig.
 
@@ -35,6 +35,7 @@ class ExplorerNode(Node):
         self.declare_parameter("min_frontier_size", 10)  # kleinere Gruppen = Rauschen
         self.declare_parameter("min_goal_dist", 0.5)     # Ziele naeher als 0.5 m ueberspringen
         self.declare_parameter("wall_dist", 0.4)         # Mindestabstand Ziel - Wand in m (halbe Drohnenbreite + Reserve)
+        self.declare_parameter("size_gain", 0.5)         # so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur Entfernung)
         self.declare_parameter("home_reached_dist", 0.3) # ab hier gilt "am Start angekommen"
         self.declare_parameter("empty_checks", 10)       # so oft hintereinander kein Ziel -> zurueck zum Start
         self.declare_parameter("rate_hz", 1.0)
@@ -106,7 +107,8 @@ class ExplorerNode(Node):
                 free_thresh=self.get_parameter("free_thresh").value,
                 min_size=self.get_parameter("min_frontier_size").value,
                 min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution,
-                wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution)
+                wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution,
+                size_gain=self.get_parameter("size_gain").value)
             if goal_rc is not None:
                 if self.state == "RETURN_HOME":
                     self.get_logger().info("Neues Ziel gefunden: Erkundung geht weiter")

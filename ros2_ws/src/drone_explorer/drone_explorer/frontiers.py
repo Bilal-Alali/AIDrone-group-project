@@ -86,18 +86,27 @@ def cluster_target(cells, blocked=None):
     return cells[i]
 
 
+def cluster_extent(cells):
+    """Laenge einer Gruppe in Zellen (Diagonale des Rechtecks um die Gruppe).
+    Besser als die Anzahl der Zellen: ein dichter Rauschfleck hat viele Zellen, ist aber kurz."""
+    arr = np.array(cells)
+    return float(np.hypot(*(arr.max(axis=0) - arr.min(axis=0) + 1)))
+
+
 def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
-                wall_dist_cells=0):
-    """Waehlt das naechste Erkundungsziel.
+                wall_dist_cells=0, size_gain=0.0):
+    """Waehlt das naechste Erkundungsziel: kurzer Weg und grosse Oeffnung sind gut.
+    Bewertung = Entfernung - size_gain * Laenge der Gruppe, der kleinste Wert gewinnt.
     robot_rc: Position der Drohne als (zeile, spalte).
     min_dist_cells: Ziele naeher als dieser Abstand werden uebersprungen
                     (sonst bleibt die Drohne an einer Stelle haengen).
     wall_dist_cells: Mindestabstand des Ziels zur naechsten Wand (0 = nicht pruefen).
+    size_gain: so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur die Entfernung zaehlt).
     Gibt (ziel_rc, alle_gruppen) zurueck; ziel_rc ist None, wenn es kein erlaubtes Ziel mehr gibt."""
     frontier = find_frontier_cells(grid, free_thresh)
     clusters = cluster_frontiers(frontier, min_size)
     blocked = near_wall(grid, wall_dist_cells, free_thresh) if wall_dist_cells > 0 else None
-    best, best_d = None, None
+    best, best_cost = None, None
     for cells in clusters:
         target = cluster_target(cells, blocked)
         if target is None:           # ganze Gruppe zu nah an der Wand
@@ -106,6 +115,7 @@ def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
         d = ((tr - robot_rc[0]) ** 2 + (tc - robot_rc[1]) ** 2) ** 0.5
         if d < min_dist_cells:
             continue
-        if best_d is None or d < best_d:
-            best, best_d = (tr, tc), d
+        cost = d - size_gain * cluster_extent(cells)
+        if best_cost is None or cost < best_cost:
+            best, best_cost = (tr, tc), cost
     return best, clusters
