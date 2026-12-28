@@ -255,6 +255,8 @@ Für eine Karte vom echten LiDAR, das von Hand getragen wird. Der Explorer zeigt
 ros2 run drone_explorer explorer --ros-args -p robot_frame:=base_footprint -p plan_path:=false
 ```
 
+Die vollständige Anleitung steht unter [Live-Test mit echtem LiDAR](exploration_live_test.md).
+
 ### Wichtige Einstellungen
 
 | Parameter | Standard | Bedeutung |
