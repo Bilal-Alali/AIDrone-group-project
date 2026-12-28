@@ -2,7 +2,8 @@
 
 Liest die live wachsende Karte (/map) und die Position der Drohne (TF map -> base_link),
 sucht Frontiers (Grenze bekannt/unbekannt), waehlt das naechste Ziel und zeigt alles in RViz.
-Gibt es keine Frontiers mehr, wird der Startpunkt als Ziel gesetzt (zurueck zum Start).
+Gibt es kein erlaubtes Ziel mehr, wird der Startpunkt als Ziel gesetzt (zurueck zum Start).
+Taucht auf dem Rueckweg wieder ein Ziel auf, wird weiter erkundet. Erst DONE ist endgueltig.
 
 Eingaenge:  /map (nav_msgs/OccupancyGrid), TF map -> base_link
 Ausgaenge:  /explore/goal (geometry_msgs/PoseStamped)  -> spaeter an Nav2 bzw. die Drohne
@@ -35,7 +36,7 @@ class ExplorerNode(Node):
         self.declare_parameter("min_goal_dist", 0.5)     # Ziele naeher als 0.5 m ueberspringen
         self.declare_parameter("wall_dist", 0.4)         # Mindestabstand Ziel - Wand in m (halbe Drohnenbreite + Reserve)
         self.declare_parameter("home_reached_dist", 0.3) # ab hier gilt "am Start angekommen"
-        self.declare_parameter("empty_checks", 3)        # so oft hintereinander keine Frontier -> fertig
+        self.declare_parameter("empty_checks", 10)       # so oft hintereinander kein Ziel -> zurueck zum Start
         self.declare_parameter("rate_hz", 1.0)
 
         self.map_frame = self.get_parameter("map_frame").value
@@ -55,6 +56,7 @@ class ExplorerNode(Node):
         self.home = None          # (x, y) in Metern, erste bekannte Position
         self.state = "EXPLORING"
         self.empty_count = 0
+        self.had_goal = False     # erst nach dem ersten Ziel darf die Erkundung enden
         self.create_timer(1.0 / self.get_parameter("rate_hz").value, self.step)
         self.get_logger().info("Explorer gestartet, warte auf /map und TF %s -> %s"
                                % (self.map_frame, self.robot_frame))
@@ -97,30 +99,37 @@ class ExplorerNode(Node):
         info = self.map.info
         grid = np.array(self.map.data, dtype=np.int8).reshape(info.height, info.width)
 
-        if self.state == "EXPLORING":
+        goal_xy, clusters = None, []
+        if self.state != "DONE":             # auch auf dem Rueckweg weiter suchen
             goal_rc, clusters = choose_goal(
                 grid, self.to_cell(*pos),
                 free_thresh=self.get_parameter("free_thresh").value,
                 min_size=self.get_parameter("min_frontier_size").value,
                 min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution,
                 wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution)
-            if goal_rc is None:
+            if goal_rc is not None:
+                if self.state == "RETURN_HOME":
+                    self.get_logger().info("Neues Ziel gefunden: Erkundung geht weiter")
+                self.state = "EXPLORING"
+                self.had_goal = True
+                self.empty_count = 0
+                goal_xy = self.to_xy(*goal_rc)
+                self.get_logger().info("%d Frontier-Gruppen, naechstes Ziel: x=%.2f m, y=%.2f m"
+                                       % (len(clusters), goal_xy[0], goal_xy[1]))
+            elif not self.had_goal:
+                self.get_logger().info("Noch kein Ziel gefunden, warte auf mehr Karte ...",
+                                       throttle_duration_sec=5.0)
+            elif self.state == "EXPLORING":
                 self.empty_count += 1
                 if self.empty_count >= self.get_parameter("empty_checks").value:
                     self.state = "RETURN_HOME"
                     self.get_logger().info("Kein erlaubtes Ziel mehr (%d Frontier-Gruppen uebrig, zu nah an Wand oder Drohne): "
                                            "zurueck zum Start" % len(clusters))
-                goal_xy = None
-            else:
-                self.empty_count = 0
-                goal_xy = self.to_xy(*goal_rc)
-                self.get_logger().info("%d Frontier-Gruppen, naechstes Ziel: x=%.2f m, y=%.2f m"
-                                       % (len(clusters), goal_xy[0], goal_xy[1]))
-            self.publish_markers(clusters, goal_xy)
-        else:
+        self.publish_markers(clusters, goal_xy)
+
+        if self.state == "RETURN_HOME":
             goal_xy = self.home
-            self.publish_markers([], None)
-            if self.state == "RETURN_HOME" and math.dist(pos, self.home) < self.get_parameter("home_reached_dist").value:
+            if math.dist(pos, self.home) < self.get_parameter("home_reached_dist").value:
                 self.state = "DONE"
                 self.get_logger().info("Am Startpunkt angekommen: jetzt landen")
 
