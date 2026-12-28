@@ -30,9 +30,10 @@ class ExplorerNode(Node):
         super().__init__("explorer")
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("robot_frame", "base_link")
-        self.declare_parameter("free_thresh", 25)        # Belegung < 25 gilt als frei
-        self.declare_parameter("min_frontier_size", 5)   # kleinere Gruppen = Rauschen
+        self.declare_parameter("free_thresh", 50)        # Belegung < 50 gilt als frei (Cartographer: neue freie Zellen ca. 48)
+        self.declare_parameter("min_frontier_size", 10)  # kleinere Gruppen = Rauschen
         self.declare_parameter("min_goal_dist", 0.5)     # Ziele naeher als 0.5 m ueberspringen
+        self.declare_parameter("wall_dist", 0.4)         # Mindestabstand Ziel - Wand in m (halbe Drohnenbreite + Reserve)
         self.declare_parameter("home_reached_dist", 0.3) # ab hier gilt "am Start angekommen"
         self.declare_parameter("empty_checks", 3)        # so oft hintereinander keine Frontier -> fertig
         self.declare_parameter("rate_hz", 1.0)
@@ -101,12 +102,14 @@ class ExplorerNode(Node):
                 grid, self.to_cell(*pos),
                 free_thresh=self.get_parameter("free_thresh").value,
                 min_size=self.get_parameter("min_frontier_size").value,
-                min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution)
+                min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution,
+                wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution)
             if goal_rc is None:
                 self.empty_count += 1
                 if self.empty_count >= self.get_parameter("empty_checks").value:
                     self.state = "RETURN_HOME"
-                    self.get_logger().info("Keine Frontiers mehr: Erkundung fertig, zurueck zum Start")
+                    self.get_logger().info("Kein erlaubtes Ziel mehr (%d Frontier-Gruppen uebrig, zu nah an Wand oder Drohne): "
+                                           "zurueck zum Start" % len(clusters))
                 goal_xy = None
             else:
                 self.empty_count = 0

@@ -54,26 +54,55 @@ def cluster_frontiers(frontier, min_size=5):
     return clusters
 
 
-def cluster_target(cells):
+def near_wall(grid, dist_cells, occ_thresh=50):
+    """Gibt ein bool-Array zurueck: True = Zelle liegt naeher als dist_cells an einer Wand.
+    Wand = Belegung >= occ_thresh. Dafuer wird jede Wand rundherum "dicker" gemacht."""
+    wall = grid >= occ_thresh
+    near = np.zeros_like(wall)
+    rows, cols = wall.shape
+    n = int(np.ceil(dist_cells))
+    for dr in range(-n, n + 1):
+        for dc in range(-n, n + 1):
+            if dr * dr + dc * dc >= dist_cells * dist_cells or abs(dr) >= rows or abs(dc) >= cols:
+                continue
+            # Wand um (dr, dc) verschieben und dazunehmen
+            near[max(dr, 0):rows + min(dr, 0), max(dc, 0):cols + min(dc, 0)] |= \
+                wall[max(-dr, 0):rows + min(-dr, 0), max(-dc, 0):cols + min(-dc, 0)]
+    return near
+
+
+def cluster_target(cells, blocked=None):
     """Zielzelle einer Gruppe: die Frontier-Zelle, die am naechsten am Schwerpunkt liegt.
-    (Der Schwerpunkt selbst kann in einer Wand oder im Unbekannten liegen.)"""
+    (Der Schwerpunkt selbst kann in einer Wand oder im Unbekannten liegen.)
+    blocked: bool-Array mit verbotenen Zellen (zu nah an der Wand).
+    Gibt None zurueck, wenn alle Zellen der Gruppe verboten sind."""
+    center = np.array(cells, dtype=float).mean(axis=0)
+    if blocked is not None:
+        cells = [rc for rc in cells if not blocked[rc]]
+        if not cells:
+            return None
     arr = np.array(cells, dtype=float)
-    center = arr.mean(axis=0)
     i = int(np.argmin(((arr - center) ** 2).sum(axis=1)))
     return cells[i]
 
 
-def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0):
+def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
+                wall_dist_cells=0):
     """Waehlt das naechste Erkundungsziel.
     robot_rc: Position der Drohne als (zeile, spalte).
     min_dist_cells: Ziele naeher als dieser Abstand werden uebersprungen
                     (sonst bleibt die Drohne an einer Stelle haengen).
-    Gibt (ziel_rc, alle_gruppen) zurueck; ziel_rc ist None, wenn es keine Frontiers mehr gibt."""
+    wall_dist_cells: Mindestabstand des Ziels zur naechsten Wand (0 = nicht pruefen).
+    Gibt (ziel_rc, alle_gruppen) zurueck; ziel_rc ist None, wenn es kein erlaubtes Ziel mehr gibt."""
     frontier = find_frontier_cells(grid, free_thresh)
     clusters = cluster_frontiers(frontier, min_size)
+    blocked = near_wall(grid, wall_dist_cells, free_thresh) if wall_dist_cells > 0 else None
     best, best_d = None, None
     for cells in clusters:
-        tr, tc = cluster_target(cells)
+        target = cluster_target(cells, blocked)
+        if target is None:           # ganze Gruppe zu nah an der Wand
+            continue
+        tr, tc = target
         d = ((tr - robot_rc[0]) ** 2 + (tc - robot_rc[1]) ** 2) ** 0.5
         if d < min_dist_cells:
             continue
