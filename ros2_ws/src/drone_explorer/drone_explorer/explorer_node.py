@@ -7,6 +7,7 @@ Taucht auf dem Rueckweg wieder ein Ziel auf, wird weiter erkundet. Erst DONE ist
 
 Eingaenge:  /map (nav_msgs/OccupancyGrid), TF map -> base_link
 Ausgaenge:  /explore/goal (geometry_msgs/PoseStamped)  -> spaeter an Nav2 bzw. die Drohne
+            /explore/path (nav_msgs/Path) -> sicherer Weg von der Drohne zum Ziel
             /explore/markers (visualization_msgs/MarkerArray) -> Anzeige in RViz
             /explore/state (std_msgs/String): EXPLORING, RETURN_HOME, DONE
 """
@@ -17,13 +18,14 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rclpy.time import Time
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped, Point
 from std_msgs.msg import String, ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_ros import Buffer, TransformListener
 
 from .frontiers import choose_goal
+from .planner import distance_map, passable_cells, path_to
 
 
 class ExplorerNode(Node):
@@ -36,6 +38,7 @@ class ExplorerNode(Node):
         self.declare_parameter("min_goal_dist", 0.5)     # Ziele naeher als 0.5 m ueberspringen
         self.declare_parameter("wall_dist", 0.4)         # Mindestabstand Ziel - Wand in m (halbe Drohnenbreite + Reserve)
         self.declare_parameter("size_gain", 0.5)         # so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur Entfernung)
+        self.declare_parameter("plan_path", True)        # False: nur Luftlinie, z. B. wenn das LiDAR getragen wird
         self.declare_parameter("home_reached_dist", 0.3) # ab hier gilt "am Start angekommen"
         self.declare_parameter("empty_checks", 10)       # so oft hintereinander kein Ziel -> zurueck zum Start
         self.declare_parameter("rate_hz", 1.0)
@@ -47,6 +50,7 @@ class ExplorerNode(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, "map", self.on_map, map_qos)
         self.goal_pub = self.create_publisher(PoseStamped, "explore/goal", 10)
+        self.path_pub = self.create_publisher(Path, "explore/path", 10)
         self.marker_pub = self.create_publisher(MarkerArray, "explore/markers", 10)
         self.state_pub = self.create_publisher(String, "explore/state", 10)
 
@@ -100,15 +104,23 @@ class ExplorerNode(Node):
         info = self.map.info
         grid = np.array(self.map.data, dtype=np.int8).reshape(info.height, info.width)
 
-        goal_xy, clusters = None, []
+        goal_xy, clusters, path = None, [], []
+        start = self.to_cell(*pos)
+        passable = dist = prev = None
+        if self.state != "DONE" and self.get_parameter("plan_path").value:
+            passable = passable_cells(grid, start, self.get_parameter("free_thresh").value,
+                                      self.get_parameter("wall_dist").value / info.resolution)
+            dist, prev = distance_map(passable, start)
+
         if self.state != "DONE":             # auch auf dem Rueckweg weiter suchen
             goal_rc, clusters = choose_goal(
-                grid, self.to_cell(*pos),
+                grid, start,
                 free_thresh=self.get_parameter("free_thresh").value,
                 min_size=self.get_parameter("min_frontier_size").value,
                 min_dist_cells=self.get_parameter("min_goal_dist").value / info.resolution,
                 wall_dist_cells=self.get_parameter("wall_dist").value / info.resolution,
-                size_gain=self.get_parameter("size_gain").value)
+                size_gain=self.get_parameter("size_gain").value,
+                path_dist=dist)
             if goal_rc is not None:
                 if self.state == "RETURN_HOME":
                     self.get_logger().info("Neues Ziel gefunden: Erkundung geht weiter")
@@ -116,25 +128,35 @@ class ExplorerNode(Node):
                 self.had_goal = True
                 self.empty_count = 0
                 goal_xy = self.to_xy(*goal_rc)
+                if dist is not None:
+                    path = path_to(passable, dist, prev, goal_rc)
                 self.get_logger().info("%d Frontier-Gruppen, naechstes Ziel: x=%.2f m, y=%.2f m"
                                        % (len(clusters), goal_xy[0], goal_xy[1]))
             elif not self.had_goal:
-                self.get_logger().info("Noch kein Ziel gefunden, warte auf mehr Karte ...",
+                self.get_logger().info("Noch kein erlaubtes Ziel (%d Frontier-Gruppen, zu eng oder kein sicherer Weg), "
+                                       "warte auf mehr Karte ..." % len(clusters),
                                        throttle_duration_sec=5.0)
             elif self.state == "EXPLORING":
                 self.empty_count += 1
                 if self.empty_count >= self.get_parameter("empty_checks").value:
                     self.state = "RETURN_HOME"
-                    self.get_logger().info("Kein erlaubtes Ziel mehr (%d Frontier-Gruppen uebrig, zu nah an Wand oder Drohne): "
+                    self.get_logger().info("Kein erlaubtes Ziel mehr (%d Frontier-Gruppen uebrig, zu eng oder kein sicherer Weg): "
                                            "zurueck zum Start" % len(clusters))
-        self.publish_markers(clusters, goal_xy)
 
+        marker_goal = goal_xy
         if self.state == "RETURN_HOME":
             goal_xy = self.home
+            if dist is not None:
+                path = path_to(passable, dist, prev, self.to_cell(*self.home))
+                if not path:
+                    self.get_logger().warn("Kein sicherer Weg zum Start gefunden", throttle_duration_sec=5.0)
             if math.dist(pos, self.home) < self.get_parameter("home_reached_dist").value:
                 self.state = "DONE"
                 self.get_logger().info("Am Startpunkt angekommen: jetzt landen")
 
+        path_xy = [self.to_xy(*rc) for rc in path] if self.state != "DONE" else []
+        self.publish_path(path_xy)
+        self.publish_markers(clusters, marker_goal, path_xy)
         if goal_xy is not None and self.state != "DONE":
             self.publish_goal(goal_xy)
         self.state_pub.publish(String(data=self.state))
@@ -148,7 +170,20 @@ class ExplorerNode(Node):
         p.pose.orientation.w = 1.0
         self.goal_pub.publish(p)
 
-    def publish_markers(self, clusters, goal_xy):
+    def publish_path(self, path_xy):
+        """Weg als Liste von Wegpunkten; leer = kein Weg."""
+        msg = Path()
+        msg.header.frame_id = self.map_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        for x, y in path_xy:
+            p = PoseStamped()
+            p.header = msg.header
+            p.pose.position.x, p.pose.position.y = x, y
+            p.pose.orientation.w = 1.0
+            msg.poses.append(p)
+        self.path_pub.publish(msg)
+
+    def publish_markers(self, clusters, goal_xy, path_xy):
         stamp = self.get_clock().now().to_msg()
         arr = MarkerArray()
 
@@ -166,6 +201,16 @@ class ExplorerNode(Node):
                 x, y = self.to_xy(r, c)
                 pts.points.append(Point(x=x, y=y, z=0.05))
         arr.markers.append(pts)
+
+        if len(path_xy) > 1:                 # geplanter Weg: orange Linie
+            line = Marker()
+            line.header.frame_id, line.header.stamp = self.map_frame, stamp
+            line.ns, line.id, line.type = "path", 0, Marker.LINE_STRIP
+            line.pose.orientation.w = 1.0
+            line.scale.x = 0.06
+            line.color = ColorRGBA(r=1.0, g=0.55, a=1.0)
+            line.points = [Point(x=x, y=y, z=0.1) for x, y in path_xy]
+            arr.markers.append(line)
 
         if goal_xy is not None:              # gewaehltes Ziel: rote Kugel
             arr.markers.append(self.sphere("goal", goal_xy, 0.3, ColorRGBA(r=1.0, a=1.0), stamp))

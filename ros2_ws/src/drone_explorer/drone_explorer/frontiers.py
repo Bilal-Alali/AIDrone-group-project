@@ -94,7 +94,7 @@ def cluster_extent(cells):
 
 
 def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
-                wall_dist_cells=0, size_gain=0.0):
+                wall_dist_cells=0, size_gain=0.0, path_dist=None):
     """Waehlt das naechste Erkundungsziel: kurzer Weg und grosse Oeffnung sind gut.
     Bewertung = Entfernung - size_gain * Laenge der Gruppe, der kleinste Wert gewinnt.
     robot_rc: Position der Drohne als (zeile, spalte).
@@ -102,19 +102,26 @@ def choose_goal(grid, robot_rc, free_thresh=25, min_size=5, min_dist_cells=0,
                     (sonst bleibt die Drohne an einer Stelle haengen).
     wall_dist_cells: Mindestabstand des Ziels zur naechsten Wand (0 = nicht pruefen).
     size_gain: so viele Meter Umweg ist 1 m Oeffnung wert (0 = nur die Entfernung zaehlt).
+    path_dist: Weglaengen aus planner.distance_map. Dann zaehlt der echte Weg um Waende herum
+               statt der Luftlinie, und nicht erreichbare Ziele werden uebersprungen.
     Gibt (ziel_rc, alle_gruppen) zurueck; ziel_rc ist None, wenn es kein erlaubtes Ziel mehr gibt."""
     frontier = find_frontier_cells(grid, free_thresh)
     clusters = cluster_frontiers(frontier, min_size)
     blocked = near_wall(grid, wall_dist_cells, free_thresh) if wall_dist_cells > 0 else None
+    if path_dist is not None:
+        unreachable = ~np.isfinite(path_dist)
+        blocked = unreachable if blocked is None else blocked | unreachable
     best, best_cost = None, None
     for cells in clusters:
         target = cluster_target(cells, blocked)
-        if target is None:           # ganze Gruppe zu nah an der Wand
+        if target is None:           # ganze Gruppe zu nah an der Wand oder nicht erreichbar
             continue
         tr, tc = target
         d = ((tr - robot_rc[0]) ** 2 + (tc - robot_rc[1]) ** 2) ** 0.5
         if d < min_dist_cells:
             continue
+        if path_dist is not None:
+            d = path_dist[tr, tc]
         cost = d - size_gain * cluster_extent(cells)
         if best_cost is None or cost < best_cost:
             best, best_cost = (tr, tc), cost
